@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1D396C" />
+      <stop offset="100%" stop-color="#102142" />
+    </linearGradient>
+    <linearGradient id="nib" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="96" y="88" width="272" height="336" rx="28" fill="#FFFDF7" />
+  <line x1="140" y1="156" x2="324" y2="156" stroke="#CBD5E1" stroke-width="12" stroke-linecap="round" />
+  <line x1="140" y1="212" x2="310" y2="212" stroke="#CBD5E1" stroke-width="12" stroke-linecap="round" />
+  <line x1="140" y1="268" x2="268" y2="268" stroke="#CBD5E1" stroke-width="12" stroke-linecap="round" />
+  <path d="M 140 338 C 176 306, 206 364, 244 330 C 266 312, 286 338, 306 322" fill="none" stroke="#1D396C" stroke-width="14" stroke-linecap="round" />
+  <g transform="translate(330, 260) rotate(35)">
+    <path d="M 0 -92 L 42 18 L 20 82 L -20 82 L -42 18 Z" fill="url(#nib)" stroke="#0F172A" stroke-width="10" stroke-linejoin="round" />
+    <line x1="0" y1="-92" x2="0" y2="-4" stroke="#FFFDF7" stroke-width="8" stroke-linecap="round" />
+    <circle cx="0" cy="-2" r="10" fill="#FFFDF7" />
+    <rect x="-26" y="82" width="52" height="26" rx="8" fill="#FACC15" />
+  </g>
+</svg>

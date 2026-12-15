@@ -1,0 +1,8 @@
+{
+  "name": "NoteInk Studio",
+  "description": "Handwriting notes and PDF annotation workspace with precision pen tools, paper templates, and multi-tab notebooks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
