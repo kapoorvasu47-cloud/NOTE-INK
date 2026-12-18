@@ -92,16 +92,74 @@ export function beautifyStrokePoints(
   return current;
 }
 
+function computePolygonArea(points: StrokePoint[]): number {
+  let area = 0;
+  for (let i = 0; i < points.length; i++) {
+    const p1 = points[i];
+    const p2 = points[(i + 1) % points.length];
+    area += p1.x * p2.y - p2.x * p1.y;
+  }
+  return Math.abs(area) * 0.5;
+}
+
+function perpendicularDist(
+  p: { x: number; y: number },
+  a: { x: number; y: number },
+  b: { x: number; y: number }
+): number {
+  return distanceToSegment(p, a, b);
+}
+
 /**
- * Detects whether a hand-drawn stroke (when held at the end like Samsung Notes / GoodNotes)
- * is a clean straight line, circle/ellipse, or rectangle, and returns a snapped ShapeItem.
+ * Counts how many strong corner turns (>= ~45 deg) appear in a smoothed closed stroke.
+ */
+function countSharpCorners(points: StrokePoint[], minTurnRad = (45 * Math.PI) / 180): number {
+  if (points.length < 8) return 0;
+  // Subsample evenly so tiny hand tremors don't inflate corner counts
+  const step = Math.max(1, Math.floor(points.length / 24));
+  const sampled: StrokePoint[] = [];
+  for (let i = 0; i < points.length; i += step) {
+    sampled.push(points[i]);
+  }
+  if (sampled.length < 6) return 0;
+
+  let corners = 0;
+  let lastCornerIdx = -999;
+  const n = sampled.length;
+  for (let i = 0; i < n; i++) {
+    const prev = sampled[(i - 2 + n) % n];
+    const curr = sampled[i];
+    const next = sampled[(i + 2) % n];
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 6 || l2 < 6) continue;
+    const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+    const turn = Math.acos(cos);
+    if (turn >= minTurnRad && i - lastCornerIdx >= 3) {
+      corners++;
+      lastCornerIdx = i;
+    }
+  }
+  return corners;
+}
+
+/**
+ * Detects whether a deliberate, held hand-drawn stroke (like Samsung Notes / GoodNotes)
+ * is a clean straight line, circle/ellipse, rectangle, or triangle, and returns a snapped ShapeItem.
+ *
+ * Uses strict minimum sizes, proportional error limits, edge/quadrant coverage, and enclosed-area
+ * checks so normal handwriting letters (like 'P', 'p', 'D', 'B', 'o', 'a', 'l') NEVER falsely snap.
  */
 export function detectHeldShape(
   points: StrokePoint[],
   color: string,
   width: number
 ): ShapeItem | null {
-  if (points.length < 6) return null;
+  if (points.length < 8) return null;
 
   const start = points[0];
   const end = points[points.length - 1];
@@ -121,17 +179,17 @@ export function detectHeldShape(
     if (i > 0) pathLen += distanceBetween(points[i - 1], p);
   }
 
-  if (pathLen < 28) return null;
+  // Reject tiny handwriting strokes outright
+  if (pathLen < 60) return null;
 
-  // 1. Check straight line: path length close to endpoint distance & low perpendicular deviation
-  if (directDist > 30 && pathLen / directDist < 1.14) {
+  // 1. Straight line: deliberate length, very low deviation from chord
+  if (directDist >= 60 && pathLen / directDist < 1.1) {
     let maxDev = 0;
     for (const p of points) {
-      const dev = distanceToSegment(p, start, end);
+      const dev = perpendicularDist(p, start, end);
       if (dev > maxDev) maxDev = dev;
     }
-    if (maxDev <= Math.max(12, directDist * 0.08)) {
-      // Snap nearly horizontal or nearly vertical lines cleanly
+    if (maxDev <= Math.min(10, directDist * 0.06)) {
       let x2 = end.x;
       let y2 = end.y;
       const dx = Math.abs(end.x - start.x);
@@ -152,54 +210,111 @@ export function detectHeldShape(
     }
   }
 
-  // 2. Closed shapes (circle/ellipse or rectangle)
+  // 2. Closed shapes (circle/ellipse, rectangle, or triangle)
   const boxW = maxX - minX;
   const boxH = maxY - minY;
   const diag = Math.hypot(boxW, boxH);
-  if (diag < 35) return null;
+  // Require a deliberate shape size so letters like 'P', 'o', 'a', 'e', 'd', 'b' never snap
+  if (diag < 75 || boxW < 28 || boxH < 28 || pathLen < 165) return null;
 
-  const isClosed = directDist <= Math.max(36, diag * 0.28);
+  // Require true closure (no open stems/tails like 'P', 'q', 'b', 'p')
+  const isClosed = directDist <= Math.min(28, diag * 0.2);
   if (!isClosed) return null;
 
-  // Compare perimeter fit to ellipse vs rectangle
+  const boxArea = boxW * boxH;
+  const polyArea = computePolygonArea(points);
+  const areaRatio = polyArea / Math.max(1, boxArea);
+  // Reject flat squiggles, single vertical stems, and 'P'/'9'-style partial loops
+  if (areaRatio < 0.25) return null;
+
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   const rx = Math.max(8, boxW / 2);
   const ry = Math.max(8, boxH / 2);
 
+  // Measure proportional fit + edge/quadrant coverage
   let ellipseError = 0;
   let rectError = 0;
+  let topHits = 0;
+  let bottomHits = 0;
+  let leftHits = 0;
+  let rightHits = 0;
+  const quadHits = [false, false, false, false];
+  const rectTol = Math.max(6, diag * 0.085);
+
   for (const p of points) {
     const norm = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
     ellipseError += Math.abs(norm - 1) * Math.min(rx, ry);
 
-    const dRect = Math.min(
-      Math.abs(p.x - minX),
-      Math.abs(p.x - maxX),
-      Math.abs(p.y - minY),
-      Math.abs(p.y - maxY)
-    );
-    rectError += dRect;
+    const dTop = Math.abs(p.y - minY);
+    const dBottom = Math.abs(p.y - maxY);
+    const dLeft = Math.abs(p.x - minX);
+    const dRight = Math.abs(p.x - maxX);
+    rectError += Math.min(dTop, dBottom, dLeft, dRight);
+
+    if (dTop <= rectTol) topHits++;
+    if (dBottom <= rectTol) bottomHits++;
+    if (dLeft <= rectTol) leftHits++;
+    if (dRight <= rectTol) rightHits++;
+
+    const q = (p.x >= cx ? 1 : 0) + (p.y >= cy ? 2 : 0);
+    quadHits[q] = true;
   }
   ellipseError /= points.length;
   rectError /= points.length;
 
-  // Check triangle fit for 3-cornered closed strokes
+  const minEdgeHits = Math.max(2, Math.floor(points.length * 0.08));
+  const coversAllRectEdges =
+    topHits >= minEdgeHits &&
+    bottomHits >= minEdgeHits &&
+    leftHits >= minEdgeHits &&
+    rightHits >= minEdgeHits;
+  const coversAllQuadrants = quadHits.every(Boolean);
+
+  // Triangle fit: strictly require all 3 sides covered evenly, substantial enclosed area,
+  // and close geometric fit (so letter 'P' with a vertical stem + top loop can NEVER match!)
   const triVertices = [
     { x: cx, y: minY },
     { x: maxX, y: maxY },
     { x: minX, y: maxY },
   ];
   let triError = 0;
+  const triSideHits = [0, 0, 0];
+  const triTol = Math.max(6, diag * 0.085);
   for (const p of points) {
-    const d0 = distanceToSegment(p, triVertices[0], triVertices[1]);
-    const d1 = distanceToSegment(p, triVertices[1], triVertices[2]);
-    const d2 = distanceToSegment(p, triVertices[2], triVertices[0]);
-    triError += Math.min(d0, d1, d2);
+    const d0 = perpendicularDist(p, triVertices[0], triVertices[1]);
+    const d1 = perpendicularDist(p, triVertices[1], triVertices[2]);
+    const d2 = perpendicularDist(p, triVertices[2], triVertices[0]);
+    const best = Math.min(d0, d1, d2);
+    triError += best;
+    if (best <= triTol) {
+      if (d0 === best) triSideHits[0]++;
+      else if (d1 === best) triSideHits[1]++;
+      else triSideHits[2]++;
+    }
   }
   triError /= points.length;
+  const coversAllTriSides =
+    triSideHits[0] >= minEdgeHits &&
+    triSideHits[1] >= minEdgeHits &&
+    triSideHits[2] >= minEdgeHits;
+  const corners = countSharpCorners(points);
 
-  if (triError < rectError && triError < ellipseError && triError < Math.max(16, diag * 0.12)) {
+  // Strict proportional error thresholds (NO inflated 16px floor!)
+  const triMaxError = diag * 0.055;
+  const rectMaxError = diag * 0.055;
+  const ellipseMaxError = diag * 0.068;
+
+  if (
+    coversAllTriSides &&
+    areaRatio >= 0.34 &&
+    areaRatio <= 0.64 &&
+    corners >= 2 &&
+    corners <= 5 &&
+    triError < rectError &&
+    triError < ellipseError &&
+    triError <= triMaxError
+  ) {
     return {
       id: createId('shape'),
       kind: 'triangle',
@@ -212,7 +327,12 @@ export function detectHeldShape(
     };
   }
 
-  if (rectError < ellipseError && rectError < Math.max(16, diag * 0.12)) {
+  if (
+    coversAllRectEdges &&
+    areaRatio >= 0.62 &&
+    rectError < ellipseError &&
+    rectError <= rectMaxError
+  ) {
     return {
       id: createId('shape'),
       kind: 'rectangle',
@@ -225,7 +345,7 @@ export function detectHeldShape(
     };
   }
 
-  if (ellipseError < Math.max(18, diag * 0.14)) {
+  if (coversAllQuadrants && areaRatio >= 0.55 && ellipseError <= ellipseMaxError) {
     return {
       id: createId('shape'),
       kind: 'ellipse',

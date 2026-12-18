@@ -549,7 +549,7 @@ export const NotePageCanvas: React.FC<NotePageCanvasProps> = React.memo(({
         snappedHeldShapeRef.current = detected;
         drawLiveOverlayNow();
       }
-    }, 420);
+    }, 750);
   }, [clearHoldTimer, holdToShape, drawLiveOverlayNow]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
